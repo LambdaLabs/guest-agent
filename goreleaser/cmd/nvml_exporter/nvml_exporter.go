@@ -260,6 +260,8 @@ func (e *Exporter) Run(ctx context.Context) error {
 		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {
 			select {
+			case <-ctx.Done():
+				return
 			case e.snapshotReqC <- struct{}{}:
 			default:
 			}
