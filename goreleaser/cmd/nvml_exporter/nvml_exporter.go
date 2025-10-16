@@ -9,7 +9,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -94,51 +93,6 @@ func (s *Store) Preseed(devs []nvml.Device, baseline []string) {
 	}
 }
 
-// Persist as: UUID|XID|COUNT|SERIAL (one per line)
-func (s *Store) SaveAtomic(path string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".xid_counters_*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-
-	w := bufio.NewWriter(tmp)
-	for _, row := range s.GetSnapshot() {
-		line := row.Key.GPUUUID + "|" + row.Key.XID + "|" + strconv.FormatUint(row.Count, 10) +
-			"|" + row.Tags.Serial + "\n"
-		if _, err := w.WriteString(line); err != nil {
-			tmp.Close()
-			_ = os.Remove(tmpPath)
-			return err
-		}
-	}
-	if err := w.Flush(); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	// Ensure durability
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	// Fsync directory for rename durability (best-effort on non-Unix)
-	if f, err := os.Open(dir); err == nil {
-		_ = f.Sync()
-		_ = f.Close()
-	}
-	return os.Rename(tmpPath, path)
-}
-
 func (s *Store) Load(path string, allowed map[string]Tags) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -181,18 +135,16 @@ func (s *Store) Load(path string, allowed map[string]Tags) error {
 
 type Exporter struct {
 	store        *Store
-	statePath    string
 	out          io.Writer
 	log          *log.Logger
 	replacer     *strings.Replacer
 	snapshotReqC chan struct{}
 }
 
-func NewExporter(store *Store, out io.Writer, statePath string) *Exporter {
+func NewExporter(store *Store, out io.Writer) *Exporter {
 	r := strings.NewReplacer(`\`, `\\`, ",", `\,`, " ", `\ `, "=", `\=`)
 	return &Exporter{
 		store:        store,
-		statePath:    statePath,
 		out:          out,
 		log:          log.New(os.Stderr, "[xid] ", log.LstdFlags),
 		replacer:     r,
@@ -237,12 +189,6 @@ func (e *Exporter) Run(ctx context.Context) error {
 		}
 	}
 
-	// Load saved counts and preseed baselines
-	if e.statePath != "" {
-		if err := e.store.Load(e.statePath, allowed); err != nil {
-			e.log.Printf("load: %v", err)
-		}
-	}
 	e.store.Preseed(devs, getBaselineXIDs())
 
 	set, r := nvml.EventSetCreate()
@@ -269,9 +215,7 @@ func (e *Exporter) Run(ctx context.Context) error {
 	}()
 
 	// writer goroutine: telegraf execd
-	writerDone := make(chan struct{})
 	go func() {
-		defer close(writerDone)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -294,12 +238,6 @@ func (e *Exporter) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			<-writerDone
-			if e.statePath != "" {
-				if err := e.store.SaveAtomic(e.statePath); err != nil {
-					e.log.Printf("save: %v", err)
-				}
-			}
 			return nil
 		default:
 			ev, st := nvml.EventSetWait(set, 5000)
@@ -314,7 +252,6 @@ func (e *Exporter) Run(ctx context.Context) error {
 				// nothing; heartbeat handled by writer ticker
 			default:
 				e.log.Printf("EventSetWait: %s", st)
-				time.Sleep(500 * time.Millisecond)
 			}
 		}
 	}
@@ -350,15 +287,10 @@ func getBaselineXIDs() []string {
 }
 
 func main() {
-	statePath := os.Getenv("STATE_PATH")
-	if statePath == "" {
-		statePath = "/var/lib/lambda/guest-agent/xid_counters.txt"
-	}
-
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	exp := NewExporter(NewStore(), os.Stdout, statePath)
+	exp := NewExporter(NewStore(), os.Stdout)
 	if err := exp.Run(ctx); err != nil {
 		log.Printf("fatal: %v (GOOS=%s GOARCH=%s)", err, runtime.GOOS, runtime.GOARCH)
 		os.Exit(1)
