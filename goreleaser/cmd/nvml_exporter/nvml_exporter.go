@@ -259,9 +259,6 @@ func (e *Exporter) Run(ctx context.Context) error {
 	go func() {
 		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {
-			if strings.TrimSpace(sc.Text()) != "" {
-				continue
-			}
 			select {
 			case e.snapshotReqC <- struct{}{}:
 			default:
