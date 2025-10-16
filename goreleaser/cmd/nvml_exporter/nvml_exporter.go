@@ -20,6 +20,11 @@ import (
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 )
 
+const (
+	XIDCodeRangeStart = 1
+	XIDCodeRangeEnd   = 172
+)
+
 type CounterKey struct{ GPUUUID, XID string }
 
 type Tags struct {
@@ -189,7 +194,7 @@ func (e *Exporter) Run(ctx context.Context) error {
 		}
 	}
 
-	e.store.Preseed(devs, getBaselineXIDs())
+	e.store.Preseed(devs, zeroXIDs())
 
 	set, r := nvml.EventSetCreate()
 	if r != nvml.SUCCESS {
@@ -271,17 +276,10 @@ func gatherIDs(dev nvml.Device) Tags {
 	return Tags{GPUUUID: uuid, PCIE: pcie, Serial: serial}
 }
 
-func getBaselineXIDs() []string {
-	s := strings.TrimSpace(os.Getenv("XID_BASELINE"))
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
+func zeroXIDs() []string {
+	out := make([]string, 0, XIDCodeRangeEnd-XIDCodeRangeStart+1)
+	for i := XIDCodeRangeStart; i <= XIDCodeRangeEnd; i++ {
+		out = append(out, strconv.Itoa(i))
 	}
 	return out
 }
