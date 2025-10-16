@@ -224,9 +224,10 @@ func (e *Exporter) Run(ctx context.Context) error {
 	var devs []nvml.Device
 	allowed := make(map[string]Tags, count)
 	for i := 0; i < count; i++ {
-		d, r := nvml.DeviceGetHandleByIndex(i)
-		if r != nvml.SUCCESS {
-			e.log.Printf("DeviceGetHandleByIndex(%d): %s", i, r)
+		d, handleRet := nvml.DeviceGetHandleByIndex(i)
+		if handleRet != nvml.SUCCESS {
+			// handleRet.String() returns an error string with "ERROR" as a substring
+			e.log.Printf("DeviceGetHandleByIndex(%d): %s", i, handleRet)
 			continue
 		}
 		devs = append(devs, d)
